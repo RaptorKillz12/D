@@ -1,0 +1,119 @@
+name: Prepare Project Dream
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_platform:
+        description: "Choose the platform you plan to build for in Project Dream"
+        required: true
+        type: choice
+        options:
+          - Windows
+          - Android
+        default: Android
+      download_builder:
+        description: "Download the Project Dream Windows builder"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare Project Dream tools
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Project Dream builder
+        if: inputs.download_builder
+        env:
+          IA_IDENTIFIER: project_dream
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import urllib.parse
+          import urllib.request
+
+          identifier = os.environ["IA_IDENTIFIER"]
+          metadata_url = f"https://archive.org/metadata/{identifier}"
+          request = urllib.request.Request(
+              metadata_url,
+              headers={"User-Agent": "ProjectDream-Workflow/1.0"}
+          )
+          with urllib.request.urlopen(request, timeout=60) as response:
+              metadata = json.load(response)
+
+          files = metadata.get("files", [])
+          candidates = [
+              item for item in files
+              if item.get("source") == "original"
+              and item.get("name", "").lower().endswith(".zip")
+              and "builder" in item.get("name", "").lower()
+              and "win-x64" in item.get("name", "").lower()
+          ]
+
+          if not candidates:
+              raise SystemExit(
+                  "Could not find the Windows x64 Project Dream builder "
+                  "ZIP in the Archive.org item. Check the item metadata."
+              )
+
+          selected = max(candidates, key=lambda item: int(item.get("size", 0)))
+          filename = selected["name"]
+          encoded_name = urllib.parse.quote(filename, safe="/")
+          download_url = (
+              f"https://archive.org/download/{identifier}/{encoded_name}"
+          )
+
+          output_dir = pathlib.Path("output/ProjectDream")
+          output_dir.mkdir(parents=True, exist_ok=True)
+          destination = output_dir / pathlib.Path(filename).name
+
+          req = urllib.request.Request(
+              download_url,
+              headers={"User-Agent": "ProjectDream-Workflow/1.0"}
+          )
+          with urllib.request.urlopen(req, timeout=120) as response:
+              with destination.open("wb") as output:
+                  while True:
+                      chunk = response.read(1024 * 1024)
+                      if not chunk:
+                          break
+                      output.write(chunk)
+
+          print(f"Downloaded: {destination}")
+          PY
+
+      - name: Create build notes
+        env:
+          TARGET_PLATFORM: ${{ inputs.target_platform }}
+          BUILDER_ENABLED: ${{ inputs.download_builder }}
+        run: |
+          mkdir -p output
+          cat > output/README.txt <<EOF
+          Project Dream preparation
+          Target selected: ${TARGET_PLATFORM}
+          Builder downloaded: ${BUILDER_ENABLED}
+
+          This artifact contains the Project Dream builder only.
+          It does not contain Sonic Dream Team game data.
+
+          To use it, obtain your own authorized copy of Sonic Dream Team
+          for macOS version 1.10.1, extract it, then open the
+          SonicDreamTeam.app folder in Project Dream when prompted.
+          Choose the target platform selected above.
+
+          This workflow does not build a Windows or Android game.
+          It prepares the builder download and notes only.
+          EOF
+
+      - name: Upload prepared files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Project-Dream-${{ inputs.target_platform }}
+          path: output/
+          retention-days: 7
+          compression-level: 0
